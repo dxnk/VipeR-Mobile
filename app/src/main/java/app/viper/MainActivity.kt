@@ -69,7 +69,8 @@ class MainActivity : ComponentActivity() {
         var full by remember { mutableStateOf(false) }
         var tick by remember { mutableIntStateOf(0) }
         var cover by remember { mutableStateOf(Color(0xFF35255C)) }
-        LaunchedEffect(Unit) { while (true) { delay(500); tick++ } }
+        LaunchedEffect(p) { Ctl.player = p }
+        LaunchedEffect(Unit) { while (true) { delay(500); tick++; Ctl.tick++ } }
         tick // redraw with the player's current state
         val now = p?.currentMediaItem?.mediaMetadata
         LaunchedEffect(now?.artworkUri) {
@@ -122,6 +123,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (full && p != null) Full(p, tick, back, colors.onBackground) { full = false }
+                if (Ctl.settings) SettingsScreen(skin, { skin = it; prefs.edit().putInt("skin", it).apply() }, back, colors.onBackground)
+                TrackMenu()
             }
         }
     }
@@ -131,18 +134,25 @@ class MainActivity : ComponentActivity() {
 fun Title(text: String) = Text(text, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(vertical = 12.dp))
 
 @Composable
-fun Line(title: String, sub: String, art: Any?, click: () -> Unit) =
+fun Line(title: String, sub: String, art: Any?, track: Track? = null, click: () -> Unit) =
     Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         AsyncImage(art, null, Modifier.size(52.dp).background(Color.Gray.copy(.2f), RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop)
-        Column(Modifier.padding(start = 12.dp)) {
+        Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (sub.isNotEmpty()) Text(sub, maxLines = 1, fontSize = 13.sp, color = LocalContentColor.current.copy(.6f))
         }
+        if (track != null) { Heart(track); TextButton({ Ctl.menu = track }) { Text("⋮") } }
     }
 
 @Composable
 fun Tracks(list: List<Track>, play: (List<Track>, Int) -> Unit) = LazyColumn {
-    itemsIndexed(list) { n, t -> Line(t.title, t.artist, t.art) { play(list, n) } }
+    if (list.isNotEmpty()) item {
+        Row {
+            TextButton({ play(list, 0) }) { Text("▶ Слушать") }
+            TextButton({ play(list.shuffled(), 0) }) { Text("Перемешать") }
+        }
+    }
+    itemsIndexed(list) { n, t -> Line(t.title, t.artist, t.art, t) { play(list, n) } }
 }
 
 @Composable
@@ -177,7 +187,10 @@ fun Search(play: (List<Track>, Int) -> Unit) {
         TabRow(kind, containerColor = Color.Transparent) {
             listOf("Треки", "Артисты", "Плейлисты").forEachIndexed { n, t -> Tab(kind == n, { kind = n; opened = null }, text = { Text(t) }) }
         }
-        opened?.let { TextButton({ opened = null }) { Text("‹ ${it.title}") } }
+        opened?.let {
+            Line(it.title, "‹ Назад", it.art) { opened = null }
+            if (kind == 1) TextButton({ Store.follow(it) }) { Text(if (Store.follows.any { f -> f.id == it.id }) "Вы подписаны" else "Подписаться") }
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (error.isNotEmpty()) Text(error)
         if (kind == 0 || opened != null) Tracks(tracks, play)
@@ -186,11 +199,12 @@ fun Search(play: (List<Track>, Int) -> Unit) {
 }
 
 @Composable
-fun Library(play: (List<Track>, Int) -> Unit) {
+fun Community(play: (List<Track>, Int) -> Unit) {
     val scope = rememberCoroutineScope()
     var all by remember { mutableStateOf(listOf<Playlist>()) }
     var tracks by remember { mutableStateOf<List<Track>?>(null) }
     var status by remember { mutableStateOf("Загрузка…") }
+    var picked by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         runCatching { withContext(Dispatchers.IO) { Cloud.playlists() } }
             .onSuccess { all = it; status = if (it.isEmpty()) "Плейлистов пока нет" else "" }
@@ -198,15 +212,14 @@ fun Library(play: (List<Track>, Int) -> Unit) {
     }
     BackHandler(tracks != null) { tracks = null }
     Column {
-        Title("Медиатека")
         if (status.isNotEmpty()) Text(status)
         val open = tracks
-        if (open != null) { TextButton({ tracks = null }) { Text("‹ Назад") }; Tracks(open, play) }
+        if (open != null) { TextButton({ tracks = null }) { Text("‹ Назад") }; TextButton({ Store.put(picked, open); status = "Сохранено в плейлисты" }) { Text("Сохранить в библиотеку") }; Tracks(open, play) }
         else LazyColumn {
             itemsIndexed(all) { _, x -> Line(x.title, x.owner, x.cover) {
                 scope.launch {
                     runCatching { withContext(Dispatchers.IO) { x.list() } }
-                        .onSuccess { tracks = it; status = "" }.onFailure { status = "Не загрузилось" }
+                        .onSuccess { tracks = it; picked = x.title; status = "" }.onFailure { status = "Не загрузилось" }
                 }
             } }
         }
@@ -222,9 +235,11 @@ fun Mini(p: MediaController, tick: Int, open: () -> Unit) {
             if (drag < -100) p.seekToNext() else if (drag > 100) p.seekToPrevious()
         }) { _, x -> drag += x }
     }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+        Ctl.tick
         Column {
         Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { Line("${m.title}", "${m.artist}", m.artworkUri, open) }
+            Box(Modifier.weight(1f)) { Line("${m.title}", "${m.artist}", m.artworkUri, click = open) }
+            p.currentMediaItem?.let { Heart(it.track()) }
             PlayButton(p.isPlaying, 44) { if (p.isPlaying) p.pause() else p.play() }
         }
         Box(Modifier.fillMaxWidth((p.currentPosition.toFloat() / p.duration.coerceAtLeast(1)).coerceIn(0f, 1f)).height(3.dp).background(Flow))
@@ -245,12 +260,13 @@ fun Full(p: MediaController, tick: Int, back: Brush, content: Color, close: () -
     }
     BackHandler(onBack = close)
     Surface(color = Color.Transparent, contentColor = content) {
+        Ctl.tick
         Box(Modifier.fillMaxSize().background(back).clickable(enabled = false) {}) {
             AsyncImage(m.artworkUri, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop, alpha = .18f)
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 TextButton(close) { Text("⌄", fontSize = 28.sp) }
                 Box(Modifier.weight(1f), Alignment.Center) {
-                    if (show) Text(lyrics ?: "Загрузка…", Modifier.verticalScroll(rememberScrollState()), fontSize = 18.sp)
+                    if (show) Lyrics(lyrics ?: "Загрузка…", p)
                     else AsyncImage(m.artworkUri, null, Modifier.fillMaxWidth().aspectRatio(1f).clip(Round), contentScale = ContentScale.Crop)
                 }
                 Text("${m.title}", fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -268,6 +284,7 @@ fun Full(p: MediaController, tick: Int, back: Brush, content: Color, close: () -
                         FilterChip(p.playbackParameters.speed == v, { p.playbackParameters = PlaybackParameters(v, v) }, { Text(label) })
                     }
                 }
+                PlayerActions(p, tick)
                 TextButton({ show = !show }) { Text(if (show) "Обложка" else "Текст песни") }
             }
         }

@@ -98,7 +98,10 @@ fun Home(play: (List<Track>, Int, Boolean) -> Unit) {
     var error by remember { mutableStateOf("") }
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Text("VipeR", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(vertical = 12.dp))
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("VipeR", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                TextButton({ Ctl.settings = true }) { Text("⚙ Настройки") }
+            }
             Text("Моя\nВолна", fontSize = 72.sp, lineHeight = 68.sp, letterSpacing = (-2).sp, fontWeight = FontWeight.Black)
             Button({ play(all, 0, true) }, Modifier.padding(vertical = 14.dp).height(52.dp), enabled = all.isNotEmpty(),
                 colors = ButtonDefaults.buttonColors(Color.White, Color.Black)) { Text("▶ Слушать", fontSize = 17.sp) }
@@ -117,7 +120,7 @@ fun Home(play: (List<Track>, Int, Boolean) -> Unit) {
         }
         if (all.size > 12) {
             item { Head("Сейчас слушают") }
-            itemsIndexed(all.drop(12).take(6)) { n, t -> Line(t.title, t.artist, t.art) { play(all, n + 12, true) } }
+            itemsIndexed(all.drop(12).take(6)) { n, t -> Line(t.title, t.artist, t.art, t) { play(all, n + 12, true) } }
         }
         if (all.size > 18) {
             item { Head("Бесконечная волна") }
@@ -215,8 +218,8 @@ fun Profile(skin: Int, pick: (Int) -> Unit) {
                 Text(u?.str("username") ?: "…", fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
                 val badge = if (u?.optBoolean("is_admin") == true) "♛ ADMIN" else u?.str("badge").orEmpty()
                 if (badge.isNotEmpty()) Text(badge, Modifier.clip(CircleShape).background(Flow).padding(horizontal = 12.dp, vertical = 3.dp), Color.White, 12.sp)
-                Text(u?.str("bio").orEmpty())
-                OutlinedButton({ id = ""; prefs.edit().remove("id").apply() }) { Text("Выйти") }
+                Bio(id, u?.str("bio").orEmpty())
+                OutlinedButton({ id = ""; prefs.edit().remove("id").apply(); Store.session = ""; Store.save() }) { Text("Выйти") }
             } else {
                 Text(listOf("С возвращением", "Новый аккаунт", "Проверьте почту")[mode], fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                 if (mode < 2) TabRow(mode, containerColor = Color.Transparent) {
@@ -238,19 +241,6 @@ fun Profile(skin: Int, pick: (Int) -> Unit) {
                 if (mode == 2) TextButton({ mode = 0 }) { Text("Назад ко входу") }
             }
         }
-        Head("Тема оформления")
-        SKINS.indices.chunked(4).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { n ->
-                    val s = SKINS[n]
-                    Column(Modifier.weight(1f).clickable { pick(n) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(14.dp))
-                            .background(Brush.linearGradient(listOf(Color(s.accent), Color(s.top))))
-                            .border(if (skin == n) 3.dp else 1.dp, if (skin == n) Color(s.accent) else Color.Gray, RoundedCornerShape(14.dp)))
-                        Text(s.name, fontSize = 11.sp, maxLines = 1)
-                    }
-                }
-            }
-        }
+        TextButton({ Ctl.settings = true }) { Text("⚙ Настройки и темы") }
     }
 }

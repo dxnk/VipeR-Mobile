@@ -11,13 +11,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
-class HttpError(val code: Int, message: String) : Exception(message)
+class HttpError(val code: Int, message: String) : java.io.IOException(message)
 fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
 fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 
-fun http(url: String, body: String? = null, headers: Map<String, String> = emptyMap()): String {
+fun http(url: String, body: String? = null, headers: Map<String, String> = emptyMap(), method: String? = null): String {
     val c = URL(url).openConnection() as HttpURLConnection
+    method?.let { c.requestMethod = it }
     c.connectTimeout = 15000
     c.readTimeout = 15000
     c.setRequestProperty("User-Agent", "Mozilla/5.0")
@@ -36,12 +37,12 @@ fun http(url: String, body: String? = null, headers: Map<String, String> = empty
     return text
 }
 
-data class Track(val id: Long, val title: String, val artist: String, val art: String, val hls: Boolean) {
+data class Track(val id: Long, val title: String, val artist: String, val art: String, val hls: Boolean, val duration: Long = 0) {
     fun item(wave: Boolean = false): MediaItem {
         val uri = Uri.parse("viper://${if (hls) "hls" else "file"}/$id")
         val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist)
             .setArtworkUri(if (art.isEmpty()) null else Uri.parse(art))
-            .setExtras(Bundle().apply { putBoolean("wave", wave) }).build()
+            .setExtras(Bundle().apply { putBoolean("wave", wave); putLong("duration", duration) }).build()
         return MediaItem.Builder().setMediaId("$id").setUri(uri).setMediaMetadata(meta)
             .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build()).build()
     }
@@ -78,9 +79,19 @@ object Sc {
     private fun options(t: JSONObject) = t.optJSONObject("media")?.optJSONArray("transcodings")?.objects().orEmpty()
         .filter { !it.optBoolean("snipped") && it.getJSONObject("format").str("protocol") in listOf("progressive", "hls") }
 
-    private fun best(t: JSONObject) = options(t).minByOrNull {
-        if (it.getJSONObject("format").str("protocol") == "progressive") 0 else if (it.str("preset").startsWith("abr")) 2 else 1
+    private fun rank(x: JSONObject): Int {
+        val preset = x.str("preset")
+        val hls = x.getJSONObject("format").str("protocol") == "hls"
+        return when {
+            preset.startsWith("abr") -> 3
+            Store.saver && "96" in preset -> -1
+            hls && "aac" in preset -> 0
+            hls -> 1
+            else -> 2
+        }
     }
+    private fun best(t: JSONObject) = options(t).minByOrNull(::rank)
+    fun radio(id: Long) = tracks(collection("tracks/$id/related?limit=30"))
 
     private fun art(u: String) = u.replace("-large.", "-t500x500.")
 
@@ -90,7 +101,7 @@ object Sc {
         val user = t.getJSONObject("user")
         Track(t.getLong("id"), t.str("title"), user.str("username"),
             art(t.str("artwork_url").ifEmpty { user.str("avatar_url") }),
-            x.getJSONObject("format").str("protocol") == "hls")
+            x.getJSONObject("format").str("protocol") == "hls", t.optLong("duration"))
     }
 
     private fun collection(path: String) = JSONObject(get(path)).getJSONArray("collection")
@@ -130,15 +141,25 @@ object Sc {
         found.shuffled().take(30)
     }
 
-    fun stream(id: Long): String {  // same choice as tracks(), so the HLS flag matches
+    fun stream(id: Long): String {
         val t = JSONObject(get("tracks/$id"))
-        val x = best(t) ?: error("Трек недоступен")
-        return JSONObject(get(x.str("url") + "?track_authorization=" + t.str("track_authorization"))).getString("url")
+        val protocol = best(t)?.getJSONObject("format")?.str("protocol")
+        var reason = "Трек недоступен"
+        for (x in options(t).filter { it.getJSONObject("format").str("protocol") == protocol }.sortedBy(::rank)) {
+            try {
+                return JSONObject(get(x.str("url") + "?track_authorization=" + t.str("track_authorization"))).getString("url")
+            } catch (e: Exception) { reason = e.message ?: reason }
+        }
+        throw java.io.IOException(reason)
     }
 
+    fun comments(id: Long) = collection("tracks/$id/comments?threaded=0&limit=100").objects().map {
+        val at = it.optLong("timestamp") / 1000
+        "%d:%02d  %s\n%s".format(at / 60, at % 60, it.getJSONObject("user").str("username"), it.str("body"))
+    }
     fun lyrics(title: String, artist: String): String {
         val found = JSONArray(http("https://lrclib.net/api/search?track_name=${enc(title)}&artist_name=${enc(artist)}"))
-        return found.objects().firstNotNullOfOrNull { it.str("plainLyrics").ifEmpty { null } } ?: "Текст не найден"
+        return found.objects().firstNotNullOfOrNull { it.str("syncedLyrics").ifEmpty { it.str("plainLyrics") }.ifEmpty { null } } ?: "Текст не найден"
     }
 }
 
@@ -152,19 +173,48 @@ data class Playlist(val title: String, val owner: String, val cover: String, val
 object Cloud {
     private const val URL_BASE = "https://ldlxpuwmwnpjlkgyfgnq.supabase.co"
     private const val KEY = "sb_publishable_n_m4DMTj3rKnKOc2qKtLaA_rbNnYAWN"
-    private fun call(path: String, body: JSONObject? = null) =
-        http(URL_BASE + path, body?.toString(), mapOf("apikey" to KEY, "Authorization" to "Bearer $KEY"))
+    private fun call(path: String, body: JSONObject? = null, token: String = KEY, method: String? = null, prefer: String = "") =
+        http(URL_BASE + path, body?.toString(), mapOf("apikey" to KEY, "Authorization" to "Bearer $token", "Prefer" to prefer), method)
+
+    private fun keep(s: JSONObject): JSONObject {
+        if (s.str("access_token").isNotEmpty()) {
+            s.put("until", System.currentTimeMillis() + (s.optLong("expires_in", 3600) - 60) * 1000)
+            Store.session = s.toString()
+            Store.save()
+        }
+        return s
+    }
+    @Synchronized private fun session(): JSONObject {
+        val s = runCatching { JSONObject(Store.session) }.getOrNull() ?: error("Выйдите из аккаунта и войдите заново")
+        return if (System.currentTimeMillis() < s.optLong("until")) s
+        else keep(JSONObject(call("/auth/v1/token?grant_type=refresh_token", JSONObject().put("refresh_token", s.str("refresh_token")))))
+    }
+    private fun JSONObject.uid() = getJSONObject("user").getString("id")
+
+    fun publish(localId: String, title: String, tracks: JSONArray) {
+        val s = session()
+        val body = JSONObject().put("owner_id", s.uid()).put("local_id", localId).put("title", title).put("tracks_json", tracks)
+        call("/rest/v1/published_playlists?on_conflict=owner_id,local_id", body, s.str("access_token"), "POST", "resolution=merge-duplicates")
+    }
+    fun unpublish(localId: String) {
+        val s = session()
+        call("/rest/v1/published_playlists?owner_id=eq.${s.uid()}&local_id=eq.$localId", token = s.str("access_token"), method = "DELETE")
+    }
+    fun bio(text: String) {
+        val s = session()
+        call("/rest/v1/profiles?id=eq.${s.uid()}", JSONObject().put("bio", text), s.str("access_token"), "PATCH")
+    }
 
     /** Returns the user id, or null when the email still has to be confirmed. */
     fun auth(email: String, password: String, name: String?, captcha: String, device: String): String? {
         val body = JSONObject().put("email", email).put("password", password)
             .put("gotrue_meta_security", JSONObject().put("captcha_token", captcha))
         if (name != null) body.put("data", JSONObject().put("username", name).put("device_id", device))
-        val s = JSONObject(call(if (name != null) "/auth/v1/signup" else "/auth/v1/token?grant_type=password", body))
+        val s = keep(JSONObject(call(if (name != null) "/auth/v1/signup" else "/auth/v1/token?grant_type=password", body)))
         return if (s.str("access_token").isEmpty()) null else s.getJSONObject("user").getString("id")
     }
     fun verify(email: String, code: String): String =
-        JSONObject(call("/auth/v1/verify", JSONObject().put("type", "email").put("email", email).put("token", code)))
+        keep(JSONObject(call("/auth/v1/verify", JSONObject().put("type", "email").put("email", email).put("token", code))))
             .getJSONObject("user").getString("id")
     fun profile(id: String) = JSONArray(call("/rest/v1/profiles?id=eq.$id")).optJSONObject(0)
     fun playlists() = JSONArray(call("/rest/v1/published_playlists?order=created_at.desc&limit=50")).objects().map {

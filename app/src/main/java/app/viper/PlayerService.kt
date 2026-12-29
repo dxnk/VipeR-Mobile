@@ -32,18 +32,29 @@ class PlayerService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player.addListener(object : Player.Listener {
+            var fails = 0
+            override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) fails = 0 }
+            override fun onPlayerError(error: PlaybackException) {
+                if (++fails < 4 && player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare(); player.play() }
+            }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                if (item?.mediaMetadata?.extras?.getBoolean("wave") != true || loading ||
-                    player.mediaItemCount - player.currentMediaItemIndex > 4) return
+                if (item == null) return
+                Store.played(item.track())
+                val wave = item.mediaMetadata.extras?.getBoolean("wave") == true
+                val left = player.mediaItemCount - player.currentMediaItemIndex
+                if (loading || !(wave && left <= 4 || Store.autoplay && left <= 1)) return
                 loading = true
                 val have = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
                 scope.launch {
-                    val more = withContext(Dispatchers.IO) { runCatching { Sc.wave(have) }.getOrDefault(emptyList()) }
-                    player.addMediaItems(more.map { it.item(true).withType() })
+                    val more = withContext(Dispatchers.IO) {
+                        runCatching { if (wave) Sc.wave(have) else Sc.radio(item.mediaId.toLong()).filter { "${it.id}" !in have } }.getOrDefault(emptyList())
+                    }
+                    player.addMediaItems(more.map { it.item(wave).withType() })
                     loading = false
                 }
             }
         })
+        Fx.attach(player.audioSessionId)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         session = MediaSession.Builder(this, player).setSessionActivity(open)
             .setCallback(object : MediaSession.Callback {
@@ -62,6 +73,7 @@ class PlayerService : MediaSessionService() {
     override fun onGetSession(info: MediaSession.ControllerInfo) = session
     override fun onDestroy() {
         scope.cancel()
+        Fx.release()
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()
