@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -40,12 +41,12 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import kotlinx.coroutines.*
 
-const val SITE_KEY = "ВСТАВЬ_СЮДА_СВОЙ_ПОЛНЫЙ_SITE_KEY"
+const val SITE_KEY = "0x4AAAAAAHGciHmqFNDOcEuD"
 
 class Skin(val name: String, val top: Long, val bottom: Long, val accent: Long = 0xFF8B5CF6, val light: Boolean = false)
 val SKINS = listOf(
-    Skin("VipeR Violet", 0xFF2A1457, 0xFF0C0A14), Skin("OLED", 0xFF000000, 0xFF000000),
-    Skin("Светлая", 0xFFFFFFFF, 0xFFECECF1, light = true), Skin("Обложка", 0xFF35255C, 0xFF0C0A14),
+    Skin("Фиолетовая", 0xFF0C0A14, 0xFF0C0A14), Skin("OLED", 0xFF000000, 0xFF000000),
+    Skin("Светлая", 0xFFFFFFFF, 0xFFECECF1, light = true), Skin("Под обложку", 0xFF35255C, 0xFF0C0A14),
     Skin("Закат", 0xFF7C2D52, 0xFF1A0B14, 0xFFEC4899), Skin("Океан", 0xFF0C4A6E, 0xFF06121C, 0xFF38BDF8),
     Skin("Лес", 0xFF14532D, 0xFF07140C, 0xFF4ADE80), Skin("Угли", 0xFF7C2D12, 0xFF140905, 0xFFFB923C))
 
@@ -83,30 +84,37 @@ class MainActivity : ComponentActivity() {
         }
         val accent = Color(s.accent)
         val colors = if (s.light) lightColorScheme(primary = accent, background = Color(s.bottom))
-            else darkColorScheme(primary = accent, background = Color(s.bottom))
-        val back = Brush.verticalGradient(listOf(if (s.name == "Обложка") cover else Color(s.top), Color(s.bottom)))
+            else darkColorScheme(primary = accent, background = Color(s.bottom), surface = Color(0xE6161222),
+                surfaceVariant = Color(0xFF221C34), surfaceContainer = Color(0xE6161222), secondaryContainer = accent.copy(.35f))
+        val back = Brush.verticalGradient(listOf(if (skin == 3) cover else Color(s.top), Color(s.bottom)))
         fun play(list: List<Track>, at: Int, wave: Boolean = false) {
             p?.run { setMediaItems(list.map { it.item(wave) }, at, 0); prepare(); play() }
         }
 
         MaterialTheme(colors) {
             Box(Modifier.fillMaxSize().background(back)) {
+                if (skin == 0) Aura()
                 Scaffold(
                     Modifier.statusBarsPadding(), containerColor = Color.Transparent,
                     contentColor = colors.onBackground, contentWindowInsets = WindowInsets(0),
                     bottomBar = {
-                        Column(Modifier.background(colors.surface).navigationBarsPadding()) {
+                        Column(Modifier.navigationBarsPadding().padding(horizontal = 8.dp).padding(bottom = 6.dp)) {
                             if (p != null && now != null) Mini(p, tick) { full = true }
-                            NavigationBar(windowInsets = WindowInsets(0)) {
-                                listOf("≈" to "Моя Волна", "⌕" to "Поиск", "♫" to "Медиатека", "☺" to "Профиль").forEachIndexed { n, (icon, label) ->
-                                    NavigationBarItem(tab == n, { tab = n }, { Text(icon, fontSize = 22.sp) }, label = { Text(label, maxLines = 1) })
+                            Row(Modifier.fillMaxWidth().background(colors.surface, RoundedCornerShape(24.dp)).padding(vertical = 6.dp)) {
+                                listOf("home" to "Моя Волна", "search" to "Поиск", "library" to "Медиатека", "user" to "Профиль").forEachIndexed { n, (icon, label) ->
+                                    Column(Modifier.weight(1f).clickable { tab = n }, horizontalAlignment = Alignment.CenterHorizontally) {
+                                        CompositionLocalProvider(LocalContentColor provides if (tab == n) Color(0xFFEC4899) else colors.onSurface.copy(.6f)) {
+                                            Ic(icon)
+                                            Text(label, fontSize = 11.sp, maxLines = 1)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }) { pad ->
                     Box(Modifier.padding(pad).fillMaxSize().padding(horizontal = 16.dp)) {
                         when (tab) {
-                            0 -> Wave { play(it, 0, true) }
+                            0 -> Home(::play)
                             1 -> Search(::play)
                             2 -> Library(::play)
                             else -> Profile(skin) { skin = it; prefs.edit().putInt("skin", it).apply() }
@@ -138,24 +146,6 @@ fun Tracks(list: List<Track>, play: (List<Track>, Int) -> Unit) = LazyColumn {
 }
 
 @Composable
-fun Wave(start: (List<Track>) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf("Бесконечный поток андеграунда") }
-    Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-        Text("Моя\nВолна", fontSize = 72.sp, lineHeight = 70.sp, fontWeight = FontWeight.Black)
-        Text(status, Modifier.padding(vertical = 24.dp))
-        Button({
-            status = "Загрузка…"
-            scope.launch {
-                runCatching { withContext(Dispatchers.IO) { Sc.wave() } }
-                    .onSuccess { if (it.isNotEmpty()) start(it); status = if (it.isEmpty()) "Ничего не нашлось, нажмите ещё раз" else "Играет волна" }
-                    .onFailure { status = "Не загрузилось. Проверьте сеть" }
-            }
-        }, Modifier.fillMaxWidth().height(64.dp)) { Text("▶ Слушать", fontSize = 20.sp) }
-    }
-}
-
-@Composable
 fun Search(play: (List<Track>, Int) -> Unit) {
     var query by remember { mutableStateOf("") }
     var kind by remember { mutableIntStateOf(0) }
@@ -163,11 +153,13 @@ fun Search(play: (List<Track>, Int) -> Unit) {
     var entries by remember { mutableStateOf(listOf<Entry>()) }
     var opened by remember { mutableStateOf<Entry?>(null) }
     var error by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
     LaunchedEffect(query, kind, opened) {
-        tracks = emptyList(); entries = emptyList(); error = ""
+        entries = emptyList(); error = ""
         delay(400)
         val open = opened
-        if (query.isBlank()) return@LaunchedEffect
+        if (query.isBlank()) { tracks = emptyList(); busy = false; return@LaunchedEffect }
+        busy = true
         try {
             withContext(Dispatchers.IO) {
                 when {
@@ -177,6 +169,7 @@ fun Search(play: (List<Track>, Int) -> Unit) {
                 }
             }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { error = "Не загрузилось: ${e.message}" }
+        busy = false
     }
     BackHandler(opened != null) { opened = null }
     Column {
@@ -185,6 +178,7 @@ fun Search(play: (List<Track>, Int) -> Unit) {
             listOf("Треки", "Артисты", "Плейлисты").forEachIndexed { n, t -> Tab(kind == n, { kind = n; opened = null }, text = { Text(t) }) }
         }
         opened?.let { TextButton({ opened = null }) { Text("‹ ${it.title}") } }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (error.isNotEmpty()) Text(error)
         if (kind == 0 || opened != null) Tracks(tracks, play)
         else LazyColumn { itemsIndexed(entries) { _, e -> Line(e.title, "", e.art) { opened = e } } }
@@ -219,89 +213,21 @@ fun Library(play: (List<Track>, Int) -> Unit) {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun Turnstile(onToken: (String) -> Unit) = AndroidView({ context ->
-    WebView(context).apply {
-        setBackgroundColor(0)
-        settings.javaScriptEnabled = true
-        settings.domStorageEnabled = true
-        val view = this
-        addJavascriptInterface(object { @JavascriptInterface fun token(t: String) { view.post { onToken(t) } } }, "app")
-        loadDataWithBaseURL("https://localhost/", """<meta name="viewport" content="width=device-width">
-            <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
-            <div class="cf-turnstile" data-sitekey="$SITE_KEY" data-callback="ok" data-expired-callback="old"></div>
-            <script>function ok(t){app.token(t)}function old(){app.token('')}</script>""", "text/html", "UTF-8", null)
-    }
-}, Modifier.fillMaxWidth().height(80.dp), onRelease = { it.destroy() })
-
-@Composable
-fun Profile(skin: Int, pick: (Int) -> Unit) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("viper", 0) }
-    val scope = rememberCoroutineScope()
-    var id by remember { mutableStateOf(prefs.getString("id", "")!!) }
-    var who by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var register by remember { mutableStateOf(false) }
-    var captcha by remember { mutableStateOf("") }
-    var round by remember { mutableIntStateOf(0) }
-    var message by remember { mutableStateOf("") }
-    LaunchedEffect(id) {
-        if (id.isNotEmpty()) who = withContext(Dispatchers.IO) { runCatching { Cloud.profile(id) }.getOrNull() }
-            ?.let { it.str("username") + "  " + it.str("badge") + if (it.optBoolean("is_admin")) " ♛ ADMIN" else "" } ?: "Профиль не загрузился"
-    }
-    Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-        Title("Профиль")
-        if (id.isNotEmpty()) {
-            Text(who, fontSize = 22.sp)
-            OutlinedButton({ id = ""; captcha = ""; prefs.edit().remove("id").apply() }) { Text("Выйти") }
-        } else {
-            if (register) OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Имя (латиница)") })
-            OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), label = { Text("Email") })
-            OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Пароль") },
-                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
-            key(round) { Turnstile { captcha = it } }
-            Button({
-                val token = captcha
-                captcha = ""
-                scope.launch {
-                    runCatching { withContext(Dispatchers.IO) { Cloud.auth(email.trim(), password, if (register) name.trim() else null, token) } }
-                        .onSuccess {
-                            if (it == null) { message = "Подтвердите email по ссылке из письма и войдите"; register = false }
-                            else { id = it; message = ""; prefs.edit().putString("id", it).apply() }
-                        }.onFailure { message = it.message ?: "Ошибка" }
-                    round++
-                }
-            }, Modifier.fillMaxWidth(), enabled = captcha.isNotEmpty()) { Text(if (register) "Создать аккаунт" else "Войти") }
-            TextButton({ register = !register }) { Text(if (register) "У меня есть аккаунт" else "Регистрация") }
-            Text(message)
-        }
-        Title("Тема")
-        SKINS.forEachIndexed { n, s ->
-            Row(Modifier.fillMaxWidth().clickable { pick(n) }, verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(skin == n, { pick(n) })
-                Box(Modifier.size(28.dp).background(Brush.linearGradient(listOf(Color(s.accent), Color(s.top))), RoundedCornerShape(8.dp)))
-                Text(s.name, Modifier.padding(start = 12.dp))
-            }
-        }
-    }
-}
-
 @Composable
 fun Mini(p: MediaController, tick: Int, open: () -> Unit) {
     var drag by remember { mutableFloatStateOf(0f) }
     val m = p.mediaMetadata
-    Surface(Modifier.padding(8.dp).pointerInput(p) {
+    Surface(Modifier.padding(bottom = 8.dp).pointerInput(p) {
         detectHorizontalDragGestures(onDragStart = { drag = 0f }, onDragEnd = {
             if (drag < -100) p.seekToNext() else if (drag > 100) p.seekToPrevious()
         }) { _, x -> drag += x }
-    }, shape = RoundedCornerShape(18.dp), tonalElevation = 8.dp) {
+    }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+        Column {
         Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { Line("${m.title}", "${m.artist}", m.artworkUri, open) }
-            TextButton({ if (p.isPlaying) p.pause() else p.play() }) { Text(if (p.isPlaying) "❚❚" else "▶", fontSize = 22.sp) }
+            PlayButton(p.isPlaying, 44) { if (p.isPlaying) p.pause() else p.play() }
+        }
+        Box(Modifier.fillMaxWidth((p.currentPosition.toFloat() / p.duration.coerceAtLeast(1)).coerceIn(0f, 1f)).height(3.dp).background(Flow))
         }
     }
 }
@@ -325,7 +251,7 @@ fun Full(p: MediaController, tick: Int, back: Brush, content: Color, close: () -
                 TextButton(close) { Text("⌄", fontSize = 28.sp) }
                 Box(Modifier.weight(1f), Alignment.Center) {
                     if (show) Text(lyrics ?: "Загрузка…", Modifier.verticalScroll(rememberScrollState()), fontSize = 18.sp)
-                    else AsyncImage(m.artworkUri, null, Modifier.fillMaxWidth().aspectRatio(1f), contentScale = ContentScale.Crop)
+                    else AsyncImage(m.artworkUri, null, Modifier.fillMaxWidth().aspectRatio(1f).clip(Round), contentScale = ContentScale.Crop)
                 }
                 Text("${m.title}", fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${m.artist}")
@@ -333,9 +259,9 @@ fun Full(p: MediaController, tick: Int, back: Brush, content: Color, close: () -
                     onValueChangeFinished = { seek?.let { p.seekTo((it * length).toLong()) }; seek = null })
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(time(p.currentPosition)); Text(time(length)) }
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceEvenly, Alignment.CenterVertically) {
-                    TextButton({ p.seekToPrevious() }) { Text("⏮", fontSize = 30.sp) }
-                    Button({ if (p.isPlaying) p.pause() else p.play() }, Modifier.size(76.dp)) { Text(if (p.isPlaying) "❚❚" else "▶") }
-                    TextButton({ p.seekToNext() }) { Text("⏭", fontSize = 30.sp) }
+                    TextButton({ p.seekToPrevious() }) { Ic("prev", 32) }
+                    PlayButton(p.isPlaying, 76) { if (p.isPlaying) p.pause() else p.play() }
+                    TextButton({ p.seekToNext() }) { Ic("next", 32) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("Slowed" to .85f, "1x" to 1f, "Nightcore" to 1.15f).forEach { (label, v) ->

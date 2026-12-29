@@ -4,12 +4,14 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+class HttpError(val code: Int, message: String) : Exception(message)
 fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
 fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
@@ -29,7 +31,7 @@ fun http(url: String, body: String? = null, headers: Map<String, String> = empty
     val text = (if (ok) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
     if (!ok) {
         val j = runCatching { JSONObject(text) }.getOrNull()
-        error(j?.str("msg")?.ifEmpty { j.str("error_description").ifEmpty { j.str("message") } }?.ifEmpty { null } ?: "HTTP ${c.responseCode}")
+        throw HttpError(c.responseCode, j?.str("msg")?.ifEmpty { j.str("error_description").ifEmpty { j.str("message") } }?.ifEmpty { null } ?: "HTTP ${c.responseCode}")
     }
     return text
 }
@@ -61,18 +63,24 @@ object Sc {
         error("client_id не найден")
     }
 
+    @Synchronized private fun id(stale: String = ""): String {
+        if (clientId.isEmpty() || clientId == stale) clientId = findId()
+        return clientId
+    }
+
     private fun get(url: String): String {
         val full = if (url.startsWith("http")) url else "https://api-v2.soundcloud.com/$url"
-        fun call() = http(full + (if ('?' in full) "&" else "?") + "client_id=" + clientId)
-        if (clientId.isEmpty()) clientId = findId()
-        return runCatching { call() }.getOrElse { clientId = findId(); call() }
+        fun call(cid: String) = http(full + (if ('?' in full) "&" else "?") + "client_id=" + cid)
+        val cid = id()
+        return try { call(cid) } catch (e: HttpError) { if (e.code != 401 && e.code != 403) throw e; call(id(cid)) }
     }
 
     private fun options(t: JSONObject) = t.optJSONObject("media")?.optJSONArray("transcodings")?.objects().orEmpty()
         .filter { !it.optBoolean("snipped") && it.getJSONObject("format").str("protocol") in listOf("progressive", "hls") }
 
-    private fun best(t: JSONObject) = options(t).filter { !it.str("preset").startsWith("abr") }
-        .minByOrNull { if (it.getJSONObject("format").str("protocol") == "progressive") 0 else 1 }
+    private fun best(t: JSONObject) = options(t).minByOrNull {
+        if (it.getJSONObject("format").str("protocol") == "progressive") 0 else if (it.str("preset").startsWith("abr")) 2 else 1
+    }
 
     private fun art(u: String) = u.replace("-large.", "-t500x500.")
 
@@ -101,10 +109,26 @@ object Sc {
     }
 
     private val junk = Regex("type[\\s_-]*beat|free[\\s_-]*beat|instrumental", RegexOption.IGNORE_CASE)
-    private val seeds = listOf("kai angel", "9mice", "madk1d", "темный принц", "dabbackwood", "FORTUNA 812")
-    fun wave(skip: Set<String> = emptySet()) =
-        tracks(collection("search/tracks?limit=50&offset=${(0..5).random() * 50}&q=${enc(seeds.random())}"))
-            .filter { "${it.id}" !in skip && !junk.containsMatchIn(it.title) }.shuffled()
+    val vibes = mapOf(
+        "underground" to listOf("kai angel", "9mice", "madk1d", "темный принц", "dabbackwood", "FORTUNA 812"),
+        "hyperpop" to listOf("hyperpop", "glitchcore", "digicore"), "phonk" to listOf("phonk", "drift phonk"),
+        "plugg" to listOf("plugg", "rage", "pluggnb"), "chill" to listOf("cloud rap", "chill ambient"),
+        "trending" to listOf("new underground rap", "new hyperpop"))
+
+    // several seeds in parallel plus similar tracks, like the desktop wave; one failed request does not break it
+    suspend fun wave(skip: Set<String> = emptySet(), vibe: String = "underground", page: Int = 0): List<Track> = coroutineScope {
+        var failure: Throwable? = null
+        suspend fun load(paths: List<String>) = paths.map { path ->
+            async(Dispatchers.IO) { runCatching { tracks(collection(path)) }.onFailure { failure = it }.getOrDefault(emptyList()) }
+        }.awaitAll().flatten().filter { "${it.id}" !in skip && !junk.containsMatchIn(it.title) }.distinctBy { it.id }
+        var found = load(vibes.getValue(vibe).shuffled().take(4).map { "search/tracks?limit=50&offset=${page % 4 * 50}&q=${enc(it)}" })
+        if (found.size < 20) {
+            val from = (found.map { "${it.id}" } + skip).shuffled().take(4)
+            found = (found + load(from.map { "tracks/$it/related?limit=50" })).distinctBy { it.id }
+        }
+        if (found.isEmpty()) failure?.let { throw it }
+        found.shuffled().take(30)
+    }
 
     fun stream(id: Long): String {  // same choice as tracks(), so the HLS flag matches
         val t = JSONObject(get("tracks/$id"))
@@ -132,13 +156,16 @@ object Cloud {
         http(URL_BASE + path, body?.toString(), mapOf("apikey" to KEY, "Authorization" to "Bearer $KEY"))
 
     /** Returns the user id, or null when the email still has to be confirmed. */
-    fun auth(email: String, password: String, name: String?, captcha: String): String? {
+    fun auth(email: String, password: String, name: String?, captcha: String, device: String): String? {
         val body = JSONObject().put("email", email).put("password", password)
             .put("gotrue_meta_security", JSONObject().put("captcha_token", captcha))
-        if (name != null) body.put("data", JSONObject().put("username", name))
+        if (name != null) body.put("data", JSONObject().put("username", name).put("device_id", device))
         val s = JSONObject(call(if (name != null) "/auth/v1/signup" else "/auth/v1/token?grant_type=password", body))
         return if (s.str("access_token").isEmpty()) null else s.getJSONObject("user").getString("id")
     }
+    fun verify(email: String, code: String): String =
+        JSONObject(call("/auth/v1/verify", JSONObject().put("type", "email").put("email", email).put("token", code)))
+            .getJSONObject("user").getString("id")
     fun profile(id: String) = JSONArray(call("/rest/v1/profiles?id=eq.$id")).optJSONObject(0)
     fun playlists() = JSONArray(call("/rest/v1/published_playlists?order=created_at.desc&limit=50")).objects().map {
         Playlist(it.str("title"), it.str("owner_name"), it.str("cover_url"), it.getJSONArray("tracks_json"))
